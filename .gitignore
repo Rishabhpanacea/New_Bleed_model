@@ -1,0 +1,34 @@
+
+# Ignore Python cache
+__pycache__/
+*.pyc
+
+# Ignore VSCode settings
+.vscode/
+
+# Ignore environment files
+.env
+
+# Ignore logs
+*.log
+
+# Ignore compiled binaries
+*.exe
+*.dll
+
+# Ignore node modules
+node_modules/
+
+ID_0237f3c9_ID_40015688b9/
+
+500261471/
+500261471.zip
+bleed-1_dicom_seg.nii.gz
+bleed-1_dicom.nii.gz
+ID_0237f3c9_ID_40015688b9.zip
+infoDict.json
+model_checkpoint_residualSE3D_BHSD.pth
+model_checkpoint.pth
+pixelinfoDict.json
+pred.json
+sampleCTbleed1.jpeg
