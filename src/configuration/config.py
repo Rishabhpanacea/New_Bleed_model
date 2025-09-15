@@ -17,13 +17,13 @@ newDatadict = {
     'Bleed-Intraventricular': 4,
     'Bleed-Epidural': 5,}
 
-TrainingDir = r"C:\Users\Rishabh\Documents\pytorch-3dunet\TrainingData"
+TrainingDir = "/home/omen/Downloads/label_192"
 
-batch_size = 4
-num_workers = 0
+batch_size = 1
+num_workers = 4
 pin_memory = True
 LEARNING_RATE = 1e-4
-num_epochs = 100
+num_epochs = 500
 
 # IMAGE_HEIGHT = 128
 # IMAGE_WIDTH = 128

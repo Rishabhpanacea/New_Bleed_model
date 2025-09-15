@@ -173,7 +173,7 @@ class BCEDiceLoss(nn.Module):
         super(BCEDiceLoss, self).__init__()
         self.alpha = alpha
         self.bce = nn.BCEWithLogitsLoss()
-        self.dice = DiceLoss()
+        self.dice = DiceLoss(normalization='none')
 
     def forward(self, input, target):
         return self.bce(input, target) + self.alpha * self.dice(input, target)

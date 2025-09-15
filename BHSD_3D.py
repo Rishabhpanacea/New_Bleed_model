@@ -4,7 +4,7 @@ import numpy as np
 import torch.optim as optim
 import albumentations as A
 from albumentations.pytorch import ToTensorV2
-from src.utils.losses import GeneralizedDiceLoss, DiceLoss, BCEDiceLoss
+from src.utils.losses import GeneralizedDiceLoss,  BCEDiceLoss
 from torch.utils.data import Dataset, DataLoader
 from src.utils.utils import custom_collate_BHSD
 import torch.nn.functional as F
@@ -13,9 +13,9 @@ from src.configuration.config import (
     datadict, TrainingDir, batch_size, num_epochs, num_workers,
     pin_memory, LEARNING_RATE, IMAGE_HEIGHT, IMAGE_WIDTH,newDatadict
 )
-from src.Models.D_UNet import UNet3D
+from src.Models.D_UNet import UNet3D, ResidualUNetSE3D
 import torch.nn as nn
-
+from torch.optim.lr_scheduler import ReduceLROnPlateau
 
 class BHSD_3D(Dataset):
     def __init__(self, image_dir, mask_dir, transform=None, datadict=newDatadict):
@@ -61,20 +61,20 @@ class BHSD_3D(Dataset):
     
 
 
-class DiceLoss(nn.Module):
-    def __init__(self, smooth=1e-6):
-        super(DiceLoss, self).__init__()
-        self.smooth = smooth
+# class DiceLoss(nn.Module):
+#     def __init__(self, smooth=1e-6):
+#         super(DiceLoss, self).__init__()
+#         self.smooth = smooth
 
-    def forward(self, inputs, targets):
-        # Flatten the tensors
-        inputs = inputs.contiguous().view(-1)
-        targets = targets.contiguous().view(-1)
+#     def forward(self, inputs, targets):
+#         # Flatten the tensors
+#         inputs = inputs.contiguous().view(-1)
+#         targets = targets.contiguous().view(-1)
         
-        intersection = (inputs * targets).sum()
-        dice = (2. * intersection + self.smooth) / (inputs.sum() + targets.sum() + self.smooth)
+#         intersection = (inputs * targets).sum()
+#         dice = (2. * intersection + self.smooth) / (inputs.sum() + targets.sum() + self.smooth)
         
-        return 1 - dice
+#         return 1 - dice
     
 
 
@@ -90,8 +90,15 @@ def new_custom_collate_BHSD(batch):
         remmaining_slice = max_depth - batch[i][0].shape[1]
         # print(remmaining_slice)
         if remmaining_slice > 0:
-            empty_slice = torch.zeros((1,remmaining_slice,batch[i][0].shape[2], batch[i][0].shape[3]))
-            empty_slice_mask = torch.zeros((6,remmaining_slice,batch[i][0].shape[2], batch[i][0].shape[3]))
+            if remmaining_slice > batch[i][0].shape[1]:
+                return None, None
+            # empty_slice = torch.zeros((1,remmaining_slice,batch[i][0].shape[2], batch[i][0].shape[3]))
+            # empty_slice_mask = torch.zeros((6,remmaining_slice,batch[i][0].shape[2], batch[i][0].shape[3]))
+
+            empty_slice = batch[i][0][:,:remmaining_slice, :,:]
+            empty_slice_mask = batch[i][1][:,:remmaining_slice, :,:]
+            # print(empty_slice.shape,' ',empty_slice_mask.shape)
+            
             newImageVolume.append(torch.cat((batch[i][0], empty_slice), dim=1))
             newMaskVolume.append(torch.cat((batch[i][1], empty_slice_mask), dim=1))
         else:
@@ -104,7 +111,33 @@ def new_custom_collate_BHSD(batch):
 
     return newImageVolume, newMaskVolume
     
+def new_custom_collate_BHSD_v2(batch):
+    # Determine the max depth in the batch
+    max_depth = max(x.shape[1] for x, _ in batch)
 
+    newImageVolume = []
+    newMaskVolume = []
+
+    for x, y in batch:
+        current_depth = x.shape[1]
+        rem_slices = max_depth - current_depth
+
+        # Repeat entire volume until we are close to or over the max depth
+        while x.shape[1] < max_depth:
+            x = torch.cat((x, x), dim=1)
+            y = torch.cat((y, y), dim=1)
+
+        # Trim if we exceeded max_depth
+        x = x[:, :max_depth, :, :]
+        y = y[:, :max_depth, :, :]
+
+        newImageVolume.append(x)
+        newMaskVolume.append(y)
+
+    newImageVolume = torch.stack(newImageVolume, dim=0)
+    newMaskVolume = torch.stack(newMaskVolume, dim=0)
+
+    return newImageVolume, newMaskVolume
 
 
 def main():
@@ -138,7 +171,7 @@ def main():
             num_workers=num_workers,
             pin_memory=pin_memory,
             shuffle=True,
-            collate_fn=new_custom_collate_BHSD,
+            collate_fn=new_custom_collate_BHSD_v2,
         )
 
 
@@ -147,17 +180,26 @@ def main():
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    model = UNet3D(in_channels=1, out_channels=6).to(device)
+    model = ResidualUNetSE3D(in_channels=1, out_channels=6).to(device)
+    checkpoint = torch.load('model_checkpoint.pth')  # or 'model_checkpoint.pth.tar' 
+    model.load_state_dict(checkpoint)
 
-
+    # criterion = nn.BCEWithLogitsLoss()
     criterion = BCEDiceLoss()
+    weights = torch.tensor([0.2, 0.5, 1.0, 1.0, 0.7, 0.5]).to(device)
+    criterion.dice.weight = weights  # Set weight buffer manually
+
+
     optimizer = optim.Adam(model.parameters(), lr=0.0001)
+
+    scheduler = ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=3, verbose=True)
+
     scaler = torch.cuda.amp.GradScaler()
 
     for epoch in range(num_epochs):
         model.train()
         running_loss = 0.0
-        
+
         for batch_idx, (inputs, targets) in enumerate(train_loader):
             inputs = inputs.to(device)
             targets = targets.to(device)
@@ -181,6 +223,9 @@ def main():
 
         avg_loss = running_loss / len(train_loader)
         print(f"Epoch [{epoch+1}/{num_epochs}], Average Loss: {avg_loss}")
+
+        scheduler.step(avg_loss)  # 🔁 Update LR based on loss
+        print(f"Current learning rate: {optimizer.param_groups[0]['lr']}")
         
         # Save model checkpoint
         checkpoint_path = f"model_checkpoint.pth"
